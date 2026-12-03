@@ -52,6 +52,8 @@
 | ENV-008 | P7 | 环境 | 高 | ✅ | 进程环境变量 + `.env` 重复键叠加，检索阈值漂移，c-02 时好时坏 |
 | TEST-008 | P8 | 工具链 | 高 | ✅ | 本地「门禁绿」与 CI 的 ruff 口径不一致：862 错 + 64 文件待格式化 |
 | TEST-009 | P8 | 测试 | 中 | ✅ | 工单号用 4 位随机数，跨天累积撞 `ticket_ticket_no_key` |
+| TEST-010 | P8 | 配置 | 高 | ✅ | `ci.yml` 写了未定义的 `GFC_ENV: ci`，首次远端 CI 就炸在 `alembic` |
+| TEST-011 | P8 | 测试 | 中 | ✅ | 集成测试依赖外部种子脚本，CI 的 test 作业漏跑 `seed_orders.py` |
 
 ---
 
@@ -1164,3 +1166,70 @@ DETAIL:  Key (ticket_no)=(T202612027064) already exists.
 
 - 测试数据里凡是「全局唯一约束」的列，不要用随机小数位生成，直接用完整 uuid。
 - 生产侧按「日期 + 4 位」生成邀请码类编号时，要接受「同一日期超过 1 万单」的冲突率，或者把位数提到 6。
+
+### TEST-010 `GFC_ENV=ci` 不在 `Literal` 允许集合里
+
+**现象**
+
+首个提交推出后，GitHub Actions 第一轮在 `uv run alembic upgrade head` 这一步直接红：
+
+```
+pydantic_core._pydantic_core.ValidationError: 1 validation error for Settings
+env
+  Input should be 'dev', 'test' or 'prod' [type=literal_error, input_value='ci', input_type=str]
+```
+
+**根因**
+
+`src/gfc_agent/config.py:26` 的契约是 `env: Literal["dev", "test", "prod"] = "dev"`，而 `.github/workflows/ci.yml` 的 `env` 块里写了 `GFC_ENV: ci`。这个取值从来没有被定义过，本地也一次没跑过 `GFC_ENV=ci`，所以从 P0 到 P8 的门禁全绿都绕过了这条路径——直到 CI 第一次真正执行。
+
+`Settings` 是 `BaseSettings`，环境变量优先级最高，作业级 `env` 一注入就盖掉一切默认值，于是 `alembic` 里第一次 `get_settings()` 就抛 `ValidationError`。
+
+**修复**
+
+`ci.yml` 两个作业的 `GFC_ENV` 改为 `test`（与 `app.py` 里 `settings.env != "test"` 的守卫一致，CI 不启动后台 worker）。另一条路是给 `Literal` 加 `"ci"` 并把守卫改成 `not in ("test", "ci")`，本次未采用。
+
+**验证**
+
+改完后 CI 第二轮越过了 `alembic`，暴露出 TEST-011；修掉 TEST-011 后 test 作业全绿。
+
+**防复发**
+
+- 新增任何形如 `GFC_*` 的取值，必须同时检查三处：`Settings` 的类型定义、`.env.example` 的示例值、CI/文档里实际写的值。取值集合与代码契约不同源，就是这类事故的温床。
+- CI 配置里的每一个环境变量，本地至少用同名同值跑一次主链路（本例：`$env:GFC_ENV='ci'; uv run alembic upgrade head`），否则「本地绿」不代表 CI 绿。
+
+### TEST-011 集成测试依赖外部种子脚本，CI 空库直接失败
+
+**现象**
+
+CI 第二轮 `pytest` 报 `2 failed, 97 passed`：
+
+```
+FAILED tests/integration/test_identity.py::test_verify_ok_marks_session
+FAILED tests/integration/test_identity.py::test_ensure_verified_gate
+E   gfc_agent.errors.AppError: 订单号或手机号后四位不正确
+```
+
+现场日志里 `order_no='SO20261201001', phone_tail='8866'`，而 `provider.get_phone_hash()` 返回 `None`。
+
+**根因**
+
+`identity_service.verify` 的判定是「HMAC 摘要 == 库里订单的 phone_hash」，订单不存在时 `expected=None`，走 `VERIFY_FAILED`。CI 的 test 作业建的是**全新空库**，只跑了 `alembic upgrade head`（建表），没有跑 `scripts/seed_orders.py`（灌 `mock_order`）。本地一直能过，是因为本地库在 P5 就灌过种子。
+
+eval 作业没漏——它在「Ingest + eval」段第一步就有 `uv run python scripts/seed_orders.py`；只有 test 作业漏了。
+
+**修复**
+
+`ci.yml` test 作业在 `alembic upgrade head` 之后加 `- run: uv run python scripts/seed_orders.py`。种子脚本是幂等的（`ON CONFLICT (order_no) DO UPDATE`），重复跑无害。
+
+注意：test 作业**不能**注入 `GFC_VERIFY_HMAC_SECRET`，否则种子按 secret A 算 hash、测试进程用默认值 B 校验，仍会对不上。
+
+**验证**
+
+CI 全绿（用户 2026-12-03 回报「已经通过了」）。
+
+**防复发**
+
+- 集成测试依赖「库里已有什么」时，必须让测试自己准备数据，而不是依赖有人手工跑过种子脚本——这与 TEST-007（worker 用例被历史 `queued` 单污染）是同一类病。
+- 已记待办：把种子搬进 `tests/conftest.py` 的 `seeded_orders` 夹具（`INSERT ... ON CONFLICT DO NOTHING`），让测试不依赖外部脚本；本次先用 CI 补一步兜住。
+- CI 与本地环境的差异必须在**空库**上验证过一遍：`dropdb` / 新建库 → `upgrade head` → `pytest`，才算真正跑通。
