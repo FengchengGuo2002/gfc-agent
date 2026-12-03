@@ -54,6 +54,7 @@
 | TEST-009 | P8 | 测试 | 中 | ✅ | 工单号用 4 位随机数，跨天累积撞 `ticket_ticket_no_key` |
 | TEST-010 | P8 | 配置 | 高 | ✅ | `ci.yml` 写了未定义的 `GFC_ENV: ci`，首次远端 CI 就炸在 `alembic` |
 | TEST-011 | P8 | 测试 | 中 | ✅ | 集成测试依赖外部种子脚本，CI 的 test 作业漏跑 `seed_orders.py` |
+| TEST-012 | P8 | 构建 | 高 | ✅ | `uv.lock` 写死清华镜像地址，CI 拉包超时 |
 
 ---
 
@@ -1233,3 +1234,35 @@ CI 全绿（用户 2026-12-03 回报「已经通过了」）。
 - 集成测试依赖「库里已有什么」时，必须让测试自己准备数据，而不是依赖有人手工跑过种子脚本——这与 TEST-007（worker 用例被历史 `queued` 单污染）是同一类病。
 - **已根治（2026-12-03）**：`tests/conftest.py` 新增 `seeded_orders` 夹具（按 `order_no` upsert，hash 用当前 `settings.verify_hmac_secret` 重算），`tests/integration/test_identity.py` 用模块级 autouse 夹具引入。验证方式：`delete from mock_order` 后单跑该文件 → `8 passed`（不依赖外部脚本）；套件仍 `99 passed`。CI 里的 `seed_orders.py` 一步保留，作为 eval 作业与本地演示的入口。
 - CI 与本地环境的差异必须在**空库**上验证过一遍：`dropdb` / 新建库 → `upgrade head` → `pytest`，才算真正跑通。
+### TEST-012 `uv.lock` 写死镜像地址，CI 拉包超时
+
+**现象**
+
+CI 的 lint 作业在执行 `uv sync --frozen` 时失败：
+
+```
+error: Failed to download `xxhash==4.1.0`
+  cause: Request failed after 3 retries in 43.9s
+  cause: Failed to fetch: https://pypi.tuna.tsinghua.edu.cn/packages/c8/6e/.../xxhash-4.1.0-cp312-cp312-manylinux...whl
+  cause: client error (Connect) / tcp connect error / deadline has elapsed
+```
+
+**根因**
+
+本机 shell 里设了 `UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple`。uv 解析依赖时会把**索引解析出的绝对 URL** 写进 `uv.lock`（不写索引别名），于是锁文件里 400+ 条 `url = "https://pypi.tuna.tsinghua.edu.cn/..."` 被一起提交。GitHub 运行器上访问该镜像连接超时，`--frozen` 仍然要按锁文件里的 URL 下载，于是整条流水线卡死。
+
+**修复**
+
+1. 用官方源重新生成锁文件：`$env:UV_DEFAULT_INDEX='https://pypi.org/simple'; uv lock --refresh`（解析 91 包，锁文件里 `tuna` 引用归零，地址全部变成 `pypi.org/simple` 与 `files.pythonhosted.org`）。
+2. `ci.yml` 顶层加 `env: UV_DEFAULT_INDEX: https://pypi.org/simple` 与 `UV_HTTP_TIMEOUT: "120"`，显式钉住索引源，不依赖运行器环境。
+3. `scripts/check.ps1` 开头钉 `$env:UV_DEFAULT_INDEX = "https://pypi.org/simple"`，保证本地跑门禁时 `uv run` 不会把锁文件改回镜像地址。用户级镜像变量已删除（`[Environment]::SetEnvironmentVariable('UV_DEFAULT_INDEX', $null, 'User')`），但**已在运行的进程仍继承旧值**，必须重启终端 / 应用才彻底生效。
+
+**验证**
+
+本地 `uv sync --frozen` → `Checked 89 packages`、退出码 0；`Select-String .\uv.lock -Pattern 'tuna'` 计数 0；`.\scripts\check.cmd` 全绿后锁文件仍是 0 条镜像引用。
+
+**防复发**
+
+- 提交前跑一次 `(Select-String .\uv.lock -Pattern 'tuna' | Measure-Object).Count`，非 0 就是锁文件被镜像污染。
+- 锁文件绑定的是「解析时的索引」。换源之后必须 `uv lock --refresh` 重锁，只改环境变量不会改写已有 URL。
+- CI 里显式声明索引源与下载超时，把环境差异钉在仓库里，而不是依赖运行器默认值。
