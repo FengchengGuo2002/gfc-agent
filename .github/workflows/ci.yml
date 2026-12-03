@@ -1,0 +1,109 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.7"
+          enable-cache: true
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy
+
+  test:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: gfc
+          POSTGRES_PASSWORD: gfc
+          POSTGRES_DB: gfc
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U gfc -d gfc"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      GFC_ENV: ci
+      GFC_REQUIRE_DB: "1"
+      GFC_DATABASE_URL: postgresql+asyncpg://gfc:gfc@127.0.0.1:55432/gfc
+      GFC_DATABASE_URL_PSYCOPG: postgresql://gfc:gfc@127.0.0.1:55432/gfc
+      GFC_RAG_ENABLED: "false"
+      GFC_API_KEY: ci-seat-key
+      GFC_HANDOFF_TIMEOUT_S: "2"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.7"
+          enable-cache: true
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      - run: uv run alembic upgrade head
+      - run: uv run pytest -q
+
+  eval:
+    if: github.event_name == 'push'
+    needs: test
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: gfc
+          POSTGRES_PASSWORD: gfc
+          POSTGRES_DB: gfc
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U gfc -d gfc"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      GFC_ENV: ci
+      GFC_DATABASE_URL: postgresql+asyncpg://gfc:gfc@127.0.0.1:55432/gfc
+      GFC_DATABASE_URL_PSYCOPG: postgresql://gfc:gfc@127.0.0.1:55432/gfc
+      GFC_RAG_ENABLED: "true"
+      GFC_EMBEDDING_PROVIDER: openai
+      GFC_EMBEDDING_BASE_URL: https://api.siliconflow.cn/v1
+      GFC_EMBEDDING_MODEL: BAAI/bge-m3
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.7"
+          enable-cache: true
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      - run: uv run alembic upgrade head
+      - name: Ingest + eval（缺密钥时显式跳过）
+        env:
+          GFC_EMBEDDING_API_KEY: ${{ secrets.GFC_EMBEDDING_API_KEY }}
+          GFC_LLM_API_KEY: ${{ secrets.GFC_LLM_API_KEY }}
+          GFC_VERIFY_HMAC_SECRET: ${{ secrets.GFC_VERIFY_HMAC_SECRET }}
+        run: |
+          if [ -z "$GFC_EMBEDDING_API_KEY" ] || [ -z "$GFC_LLM_API_KEY" ]; then
+            echo "::notice::未配置 GFC_EMBEDDING_API_KEY / GFC_LLM_API_KEY，跳过评测（不是通过）"
+            exit 0
+          fi
+          uv run python scripts/seed_orders.py
+          uv run python -m gfc_agent.rag.ingest --path ./knowledge
+          uv run python -m evals.run_eval

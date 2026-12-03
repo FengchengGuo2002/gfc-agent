@@ -1,0 +1,82 @@
+[project]
+name = "gfc-agent"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "FengchengGuo2002", email = "g303697@163.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "alembic>=1.20.1",
+    "asyncpg>=0.32.0",
+    "fastapi>=0.165.0",
+    "httpx>=0.29.0",
+    "langchain-core>=1.8.5",
+    "langgraph>=1.2.24",
+    "langgraph-checkpoint-postgres>=3.2.1",
+    "openai>=3.60.0",
+    "psycopg[binary,pool]>=3.3.9",
+    "pydantic>=2.14.4",
+    "pydantic-settings>=2.16.3",
+    "redis>=8.2.0",
+    "sqlalchemy[asyncio]>=2.1.9",
+    "sse-starlette>=3.7.1",
+    "structlog>=26.1.0",
+    "tenacity>=9.2.1",
+    "uvicorn[standard]>=0.54.0",
+]
+
+[project.scripts]
+gfc-agent = "gfc_agent:main"
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4.1",
+    "pre-commit>=4.7.0",
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+    "pytest-cov>=7.1.0",
+    "respx>=0.23.1",
+    "ruff>=0.17.6",
+]
+
+[[tool.uv.index]]
+url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+default = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+# 只对代码目录跑 ruff：docs/knowledge 里的中文与示例片段不该被当成待格式化代码
+# （ruff 0.14+ 会格式化 markdown 代码块，会改坏日志里的示意代码）
+extend-exclude = ["docs", "knowledge", "web", ".local", ".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC", "S", "RUF"]
+# RUF001/002/003 是「疑似全角标点/易混字符」，对中文项目是噪音：中文注释、话术、
+# 知识库文本本来就要用全角标点。S101 是 assert（测试里必须用）。
+ignore = ["S101", "RUF001", "RUF002", "RUF003", "ASYNC240"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src", "tests"]
+plugins = ["pydantic.mypy"]
+
+[[tool.mypy.overrides]]
+module = ["asyncpg", "asyncpg.*"]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "integration: 需要真实数据库的集成测试",
+    "eval: 评测用例（默认跳过）",
+]

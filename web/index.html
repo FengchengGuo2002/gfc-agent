@@ -1,0 +1,593 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>GFC 客服</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; height: 100vh; display: flex; flex-direction: column;
+    font: 14px/1.6 "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    background: #f6f7f9; color: #111827;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px;
+    padding: 12px 16px; background: #fff; border-bottom: 1px solid #e5e7eb;
+  }
+  header h1 { font-size: 15px; margin: 0; font-weight: 600; }
+  #session-info { font-size: 12px; color: #6b7280; }
+  #new-session {
+    margin-left: auto; height: 32px; padding: 0 14px; border-radius: 8px;
+    border: 1px solid #d1d5db; background: #fff; color: #374151; cursor: pointer;
+  }
+  #log {
+    flex: 1; overflow-y: auto; padding: 16px; display: flex;
+    flex-direction: column; gap: 12px;
+  }
+  .msg {
+    max-width: 76%; padding: 10px 14px; border-radius: 12px;
+    white-space: pre-wrap; word-break: break-word;
+  }
+  .msg.user {
+    align-self: flex-end; background: #1f6feb; color: #fff;
+    border-bottom-right-radius: 4px;
+  }
+  .msg.bot {
+    align-self: flex-start; background: #fff; border: 1px solid #e5e7eb;
+    border-bottom-left-radius: 4px;
+  }
+  .msg.error { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
+  .meta { font-size: 11px; color: #6b7280; margin-bottom: 4px; }
+  .msg.user .meta { color: #dbeafe; }
+  .badge {
+    display: inline-block; padding: 0 7px; border-radius: 999px;
+    background: #eef2ff; color: #4338ca; font-size: 11px; margin-left: 6px;
+  }
+  .citations { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .chip {
+    font-size: 11px; padding: 2px 8px; border-radius: 999px;
+    background: #f3f4f6; color: #374151;
+  }
+  footer {
+    display: flex; gap: 8px; padding: 12px 16px;
+    background: #fff; border-top: 1px solid #e5e7eb;
+  }
+  #input {
+    flex: 1; resize: none; height: 46px; padding: 11px 12px;
+    border: 1px solid #d1d5db; border-radius: 10px; font: inherit;
+  }
+  #send {
+    height: 46px; padding: 0 20px; border: none; border-radius: 10px;
+    background: #1f6feb; color: #fff; font: inherit; cursor: pointer;
+  }
+  #send:disabled { opacity: .5; cursor: not-allowed; }
+  #toast {
+    position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%) translateY(8px);
+    padding: 8px 14px; border-radius: 8px; background: #111827; color: #fff;
+    font-size: 13px; opacity: 0; pointer-events: none; transition: all .2s;
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+    #verify-bar {
+    display: flex; align-items: center; gap: 8px; padding: 10px 16px;
+    background: #fff; border-bottom: 1px solid #e5e7eb; font-size: 12px;
+  }
+  #verify-bar input {
+    height: 30px; padding: 0 10px; border: 1px solid #d1d5db;
+    border-radius: 8px; font: inherit;
+  }
+  #verify-order { width: 190px; }
+  #verify-tail { width: 110px; }
+  #verify-btn {
+    height: 30px; padding: 0 14px; border: 1px solid #d1d5db;
+    border-radius: 8px; background: #fff; color: #374151; cursor: pointer;
+  }
+  #verify-btn:disabled { opacity: .5; cursor: not-allowed; }
+  #verify-status { margin-left: auto; color: #6b7280; }
+  #verify-status.ok { color: #047857; }
+  #verify-status.bad { color: #b91c1c; }
+    #handoff-btn {
+    height: 46px; padding: 0 16px; border: 1px solid #d1d5db;
+    border-radius: 10px; background: #fff; color: #374151; font: inherit; cursor: pointer;
+  }
+  #handoff-btn:disabled { opacity: .5; cursor: not-allowed; }
+  .msg.seat { background: #f0fdf4; border-color: #bbf7d0; }
+</style>
+</head>
+<body>
+  <header>
+    <section id="verify-bar">
+      <span>身份核验</span>
+      <input id="verify-order" placeholder="订单号，如 SO20261201001" autocomplete="off" />
+      <input id="verify-tail" placeholder="手机尾号 4 位" maxlength="4" inputmode="numeric" autocomplete="off" />
+      <button id="verify-btn">核验</button>
+      <span id="verify-status">未核验</span>
+    </section>
+    <h1>GFC 智能客服</h1>
+    <span id="session-info">未连接</span>
+    <button id="new-session">新会话</button>
+  </header>
+  <main id="log" aria-live="polite"></main>
+  <footer>
+    <textarea id="input" placeholder="说点什么…（Enter 发送，Shift+Enter 换行）"></textarea>
+    <button id="send">发送</button>
+    <button id="handoff-btn">转人工</button>
+  </footer>
+  <div id="toast"></div>
+
+<script>
+"use strict";
+
+const ROUTE_LABEL = { consult: "咨询", order: "订单", complaint: "投诉", other: "其他" };
+
+const S = {
+  sessionId: null,
+  lastEventId: 0,
+  es: null,
+  busy: false,
+  armed: false,      // 见过本轮 ack 之前的事件一律丢弃（重放里的历史轮次）
+  messageId: null,
+  retry: 0,
+  pending: null,     // { content, clientMsgId }：网络失败后重试用同一个幂等键
+  handoffActive: false,  // 转人工期间保活 SSE，不然坐席回复收不到
+  handoffId: null,
+};
+
+const STORE_KEY = "gfc.cursor";
+
+function loadCursor() {
+  try {
+    return JSON.parse(localStorage.getItem(STORE_KEY) || "null");
+  } catch {
+    return null;
+  }
+}
+
+function saveCursor() {
+  if (!S.sessionId) return;
+  localStorage.setItem(
+    STORE_KEY,
+    JSON.stringify({ id: S.sessionId, lastEventId: S.lastEventId })
+  );
+}
+
+function clearCursor() {
+  localStorage.removeItem(STORE_KEY);
+}
+
+const log = document.getElementById("log");
+const input = document.getElementById("input");
+const sendBtn = document.getElementById("send");
+const newBtn = document.getElementById("new-session");
+const info = document.getElementById("session-info");
+const toastEl = document.getElementById("toast");
+
+const verifyOrder = document.getElementById("verify-order");
+const verifyTail = document.getElementById("verify-tail");
+const verifyBtn = document.getElementById("verify-btn");
+const verifyStatus = document.getElementById("verify-status");
+
+const handoffBtn = document.getElementById("handoff-btn");
+
+function setVerifyStatus(text, kind) {
+  verifyStatus.textContent = text;
+  verifyStatus.className = kind || "";
+}
+
+function toast(text) {
+  toastEl.textContent = text;
+  toastEl.classList.add("show");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => toastEl.classList.remove("show"), 2600);
+}
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    ...opts,
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+  });
+  if (res.ok) {
+    if (res.status === 204) return null;
+    return res.json();
+  }
+  let code = `HTTP_${res.status}`;
+  let message = res.statusText || "请求失败";
+  let details = null;
+  try {
+    const body = await res.json();
+    if (body && body.error) {
+      code = body.error.code || code;
+      message = body.error.message || message;
+      details = body.error.details || null;
+    }
+  } catch {
+    // 响应不是 JSON，保留 HTTP 状态码
+  }
+  const err = new Error(message);
+  err.code = code;
+  err.details = details;
+  throw err;
+}
+
+function addMessage(role, text = "") {
+  const wrap = document.createElement("div");
+  wrap.className = `msg ${role}`;
+  const meta = document.createElement("div");
+  meta.className = "meta";
+  const body = document.createElement("div");
+  body.textContent = text;
+  wrap.append(meta, body);
+  log.append(wrap);
+  log.scrollTop = log.scrollHeight;
+  return { wrap, meta, body };
+}
+
+function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
+
+async function ensureSession() {
+  if (S.sessionId) return;
+
+  const saved = loadCursor();
+  if (saved && saved.id) {
+    S.sessionId = saved.id;
+    S.lastEventId = Number(saved.lastEventId) || 0;
+    try {
+      const s = await api(`/v1/sessions/${S.sessionId}`);
+      info.textContent = `会话 ${s.id.slice(0, 8)} · ${s.status}`;
+      await loadHistory();
+      await syncVerifyState();
+      return false;
+    } catch (e) {
+      const stale = e.code === "SESSION_NOT_FOUND" || e.code === "SESSION_CLOSED";
+      if (stale) {
+        clearCursor();
+        S.sessionId = null;
+        S.lastEventId = 0;
+      } else {
+        throw e;
+      }
+    }
+  }
+
+  const s = await api("/v1/sessions", {
+    method: "POST",
+    body: JSON.stringify({ channel: "web" }),
+  });
+  S.sessionId = s.id;
+  S.lastEventId = 0;
+  saveCursor();
+  info.textContent = `会话 ${s.id.slice(0, 8)} · ${s.status}`;
+  await loadHistory();
+  await syncVerifyState();
+  return true;  
+}
+
+async function loadHistory() {
+  const page = await api(`/v1/sessions/${S.sessionId}/messages?limit=50`);
+  for (const m of page.items.slice().reverse()) {
+    addMessage(m.role === "user" ? "user" : "bot", m.content);
+  }
+}
+
+async function syncVerifyState() {
+  if (!S.sessionId) {
+    setVerifyStatus("未核验");
+    return;
+  }
+  try {
+    const s = await api(`/v1/sessions/${S.sessionId}`);
+    const until = s.verified_until ? new Date(s.verified_until) : null;
+    if (s.verified_order_no && until && until > new Date()) {
+      setVerifyStatus(
+        `已核验 ${s.verified_order_no} · 有效至 ${until.toLocaleTimeString()}`,
+        "ok"
+      );
+      verifyOrder.value = s.verified_order_no;
+    } else {
+      setVerifyStatus("未核验");
+    }
+  } catch {
+    setVerifyStatus("未核验");
+  }
+}
+
+function closeStream() {
+  if (S.es) { S.es.close(); S.es = null; }
+}
+
+function bumpCursor(ev) {
+  S.lastEventId = Number(ev.lastEventId) || S.lastEventId;
+  saveCursor();
+}
+
+function openStream() {
+  closeStream();
+  const url = `/v1/sessions/${S.sessionId}/stream?last_event_id=${S.lastEventId}`;
+  const es = new EventSource(url);
+  S.es = es;
+
+  es.onopen = () => { S.retry = 0; };
+
+  es.addEventListener("ack", (ev) => {
+    bumpCursor(ev);
+    const d = JSON.parse(ev.data);
+    if (d.message_id !== S.messageId) return;   // 历史轮次的 ack，忽略
+    S.armed = true;
+    S.bot.body.textContent = "";
+  });
+
+  es.addEventListener("route", (ev) => {
+    bumpCursor(ev);
+    if (!S.armed) return;
+    const d = JSON.parse(ev.data);
+    const badge = document.createElement("span");
+    badge.className = "badge";
+    badge.textContent = ROUTE_LABEL[d.route] || d.route;
+    S.bot.meta.append(badge);
+  });
+
+  es.addEventListener("citation", (ev) => {
+    bumpCursor(ev);
+    if (!S.armed) return;
+    const d = JSON.parse(ev.data);
+    const box = document.createElement("div");
+    box.className = "citations";
+    for (const c of d.citations || []) {
+      const chip = document.createElement("span");
+      chip.className = "chip";
+      chip.textContent = `${c.kid || "k"}·${c.title || c.chunk_id || ""}`;
+      box.append(chip);
+    }
+    if (box.children.length) S.bot.wrap.append(box);
+  });
+
+  es.addEventListener("delta", (ev) => {
+    bumpCursor(ev);
+    if (!S.armed) return;
+    const d = JSON.parse(ev.data);
+    S.bot.body.textContent += d.text || "";
+    log.scrollTop = log.scrollHeight;
+  });
+
+  es.addEventListener("done", (ev) => {
+    bumpCursor(ev);
+    if (!S.armed) return;
+    const d = JSON.parse(ev.data);
+    const parts = [];
+    if (d.latency_ms != null) parts.push(`${d.latency_ms} ms`);
+    if (d.blocked) parts.push("已按合规要求改写");
+    if (d.guard_flags && d.guard_flags.length) parts.push(d.guard_flags.join("/"));
+    if (S.bot.body.textContent.trim() === "") S.bot.body.textContent = "（空回答）";
+    if (parts.length) S.bot.meta.append(document.createTextNode(parts.join(" · ")));
+    finishTurn(true);
+  });
+
+  es.addEventListener("error", (ev) => {
+    // 业务错误事件：服务端主动发 error 后断流，EventSource 也会触发 onerror
+    if (ev.data) {
+      bumpCursor(ev);
+      let d = {};
+      try { d = JSON.parse(ev.data); } catch (_) { d = {}; }
+      const code = d.code || (d.error && d.error.code) || "ERROR";
+      const msg = d.message || (d.error && d.error.message) || "服务端返回错误";
+      if (S.armed) {
+        S.bot.wrap.classList.add("error");
+        S.bot.body.textContent = `[${code}] ${msg}`;
+      }
+      toast(`${code}: ${msg}`);
+      finishTurn(false);
+      return;
+    }
+    // 网络层 error：手动重连，带上最新游标，避免重放重复
+    if (!S.busy && !S.handoffActive) return;
+    closeStream();
+    S.retry += 1;
+    if (S.retry > 5) { toast("连接中断，请重试"); finishTurn(false); return; }
+    setTimeout(() => { if (S.busy || S.handoffActive) openStream(); }, 400 * S.retry);
+  });
+
+  es.addEventListener("handoff", (ev) => {
+    bumpCursor(ev);
+    S.handoffActive = true;
+    const d = JSON.parse(ev.data);
+    S.handoffId = d.handoff_id || null;
+    handoffBtn.disabled = true;
+    if (S.armed) {
+      const badge = document.createElement("span");
+      badge.className = "badge";
+      badge.textContent = `已转人工 · 排队 ${d.queue_size ?? "?"} 位`;
+      S.bot.meta.append(badge);
+    }
+  });
+
+  es.addEventListener("handoff_message", (ev) => {
+    bumpCursor(ev);
+    const d = JSON.parse(ev.data);
+    const m = addMessage("bot", d.text || "");
+    m.wrap.classList.add("seat");
+    const badge = document.createElement("span");
+    badge.className = "badge";
+    badge.textContent = `人工客服 ${d.assignee || ""}`.trim();
+    m.meta.append(badge);
+    toast("人工客服回复了你");
+  });
+}
+
+  
+
+function finishTurn(ok) {
+  if (!S.handoffActive) closeStream();
+  S.busy = false;
+  S.armed = false;
+  sendBtn.disabled = false;
+  input.disabled = false;
+  input.focus();
+  if (ok) S.pending = null;
+}
+
+async function send() {
+  const content = input.value.trim();
+  if (!content || S.busy) return;
+
+  try {
+    await ensureSession();
+  } catch (e) {
+    toast(`建会话失败：${e.message}`);
+    return;
+  }
+
+  const clientMsgId =
+    S.pending && S.pending.content === content
+      ? S.pending.clientMsgId
+      : (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()));
+
+  S.busy = true;
+  S.armed = false;
+  S.messageId = null;
+  S.retry = 0;
+  S.pending = { content, clientMsgId };
+  sendBtn.disabled = true;
+  input.disabled = true;
+  input.value = "";
+
+  addMessage("user", content);
+  S.bot = addMessage("bot");
+  S.bot.body.textContent = "…";
+
+  try {
+    const reply = await api(`/v1/sessions/${S.sessionId}/messages`, {
+      method: "POST",
+      body: JSON.stringify({ content, client_msg_id: clientMsgId }),
+    });
+    S.messageId = reply.message_id;
+    openStream();
+  } catch (e) {
+    S.bot.wrap.classList.add("error");
+    if (e.code === "SESSION_BUSY") {
+      S.bot.body.textContent = "上一轮还没结束，请稍后再发。";
+      toast("当前会话正在生成回答");
+    } else {
+      S.bot.body.textContent = `[${e.code || "ERROR"}] ${e.message}`;
+      toast(`${e.code || "ERROR"}: ${e.message}`);
+    }
+    finishTurn(false);
+  }
+}
+
+async function requestHandoff() {
+  try {
+    await ensureSession();
+  } catch (e) {
+    toast(`建会话失败：${e.message}`);
+    return;
+  }
+  handoffBtn.disabled = true;
+  try {
+    const reason = input.value.trim() || "用户请求转人工";
+    const r = await api(`/v1/sessions/${S.sessionId}/handoff`, {
+      method: "POST",
+      body: JSON.stringify({ reason }),
+    });
+    S.handoffActive = true;
+    S.handoffId = r.id;
+    const m = addMessage("bot", `已转入人工队列（当前状态：${r.status}），客服接入后会在这里回复你。`);
+    m.wrap.classList.add("seat");
+    toast("已转人工，请等待客服");
+    openStream();
+  } catch (e) {
+    handoffBtn.disabled = false;
+    toast(`${e.code || "ERROR"}: ${e.message}`);
+  }
+}
+
+handoffBtn.addEventListener("click", requestHandoff);
+
+async function verify() {
+  const orderNo = verifyOrder.value.trim();
+  const tail = verifyTail.value.trim();
+  if (!orderNo || !/^\d{4}$/.test(tail)) {
+    toast("请填写订单号和 4 位手机尾号");
+    return;
+  }
+  try {
+    await ensureSession();
+  } catch (e) {
+    toast(`建会话失败：${e.message}`);
+    return; 
+  }
+
+  verifyBtn.disabled = true;
+  try {
+    const r = await api(`/v1/sessions/${S.sessionId}/verify`, {
+      method: "POST",
+      body: JSON.stringify({ order_no: orderNo, phone_tail: tail }),
+    });
+    const until = r.expires_at ? new Date(r.expires_at).toLocaleTimeString() : "";
+    setVerifyStatus(`已核验 ${r.order_no}${until ? " · 有效至 " + until : ""}`, "ok");
+    verifyTail.value = "";
+    if (r.order) {
+      addMessage(
+        "bot",
+        `核验通过：订单 ${r.order.order_no}，${r.order.status_text || r.order.status}，金额 ${r.order.amount_yuan ?? r.order.amount} 元。`
+      );
+    }
+  } catch (e) {
+    const left =
+      e.details && typeof e.details.remaining_attempts === "number"
+        ? e.details.remaining_attempts
+        : null;
+    const hint =
+      left === null ? "" : left === 0 ? "（再错一次将锁定）" : `（还剩 ${left} 次）`;
+    setVerifyStatus(`${e.code || "ERROR"}${hint}`, "bad");
+    toast(`${e.code || "ERROR"}: ${e.message}${hint}`);
+  } finally {
+    verifyBtn.disabled = false;
+  }
+}
+
+verifyBtn.addEventListener("click", verify);
+verifyTail.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") verify();
+});
+
+sendBtn.addEventListener("click", send);
+
+input.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); }
+});
+
+newBtn.addEventListener("click", async () => {
+  finishTurn(false);
+  if (S.sessionId) {
+    try { await api(`/v1/sessions/${S.sessionId}/close`, { method: "POST" }); } catch (_) {}
+  }
+  S.sessionId = null;
+  S.lastEventId = 0;
+  clearCursor();
+  S.handoffActive = false;
+  S.handoffId = null;
+  handoffBtn.disabled = false;
+  S.pending = null;
+  await syncVerifyState();
+  log.innerHTML = "";
+  info.textContent = "未连接";
+  try {
+    const created = await ensureSession();
+    // if (created) addMessage("bot", "你好，我是客服助手，请描述你的问题。");
+  } catch (e) {
+    toast(`建会话失败：${e.message}`);
+  }
+});
+
+(async () => {
+  try {
+    const created = await ensureSession();
+    // if (created) addMessage("bot", "你好，我是客服助手，请描述你的问题。");
+  } catch (e) {
+    info.textContent = "连接失败";
+    toast(`建会话失败：${e.message}`);
+  }
+})();
+</script>
+</body>
+</html>

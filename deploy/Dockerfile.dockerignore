@@ -1,0 +1,16 @@
+# 构建上下文是仓库根目录（context: ..），这些都不该进镜像
+.git
+.github
+.venv
+.local
+.tmp
+.idea
+__pycache__
+*.pyc
+.env
+.env.*
+!.env.example
+docs
+evals/report.json
+deploy/.env
+tests
