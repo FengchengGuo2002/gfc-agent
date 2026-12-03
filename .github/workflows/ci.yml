@@ -57,6 +57,7 @@ jobs:
       - run: uv python install 3.12
       - run: uv sync --frozen
       - run: uv run alembic upgrade head
+      - run: uv run python scripts/seed_orders.py 
       - run: uv run pytest -q
 
   eval:
