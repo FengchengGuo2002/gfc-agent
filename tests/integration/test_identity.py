@@ -21,6 +21,11 @@ ORDER_NO = "SO20261201001"
 PHONE_TAIL = "8866"
 
 
+@pytest.fixture(autouse=True)
+async def _seeded_orders(seeded_orders: None) -> None:
+    """本模块所有用例都依赖演示订单，自行准备，不依赖外部脚本。"""
+
+
 async def _verify(
     db: Db,
     session: SessionRow,

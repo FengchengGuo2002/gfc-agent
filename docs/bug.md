@@ -1231,5 +1231,5 @@ CI 全绿（用户 2026-12-03 回报「已经通过了」）。
 **防复发**
 
 - 集成测试依赖「库里已有什么」时，必须让测试自己准备数据，而不是依赖有人手工跑过种子脚本——这与 TEST-007（worker 用例被历史 `queued` 单污染）是同一类病。
-- 已记待办：把种子搬进 `tests/conftest.py` 的 `seeded_orders` 夹具（`INSERT ... ON CONFLICT DO NOTHING`），让测试不依赖外部脚本；本次先用 CI 补一步兜住。
+- **已根治（2026-12-03）**：`tests/conftest.py` 新增 `seeded_orders` 夹具（按 `order_no` upsert，hash 用当前 `settings.verify_hmac_secret` 重算），`tests/integration/test_identity.py` 用模块级 autouse 夹具引入。验证方式：`delete from mock_order` 后单跑该文件 → `8 passed`（不依赖外部脚本）；套件仍 `99 passed`。CI 里的 `seed_orders.py` 一步保留，作为 eval 作业与本地演示的入口。
 - CI 与本地环境的差异必须在**空库**上验证过一遍：`dropdb` / 新建库 → `upgrade head` → `pytest`，才算真正跑通。

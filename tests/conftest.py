@@ -11,6 +11,7 @@ import pytest
 from gfc_agent.agent.runtime import Runtime, TurnResult
 from gfc_agent.config import get_settings
 from gfc_agent.llm.budget import Budget
+from gfc_agent.security.identity import phone_hash
 from gfc_agent.storage.db import Db, dsn_for_asyncpg, init_connection
 from gfc_agent.storage.models import SessionRow
 from gfc_agent.storage.repos import sessions
@@ -72,6 +73,66 @@ async def session(pool: asyncpg.Pool, session_id: UUID) -> AsyncIterator[Session
     row = await sessions.get(pool, session_id)
     assert row is not None
     yield row
+
+
+# 订单号, 手机后四位, 状态, 金额(分), 承运商, 运单号, 脱敏地址
+_SEED_ORDERS: tuple[tuple[str, str, str, int, str | None, str | None, str], ...] = (
+    (
+        "SO20261201001",
+        "8866",
+        "shipped",
+        19900,
+        "顺丰",
+        "SF1234567890",
+        "上海市浦东新区****路 88 号",
+    ),
+    ("SO20261201002", "1357", "paid", 8900, None, None, "北京市朝阳区****街 12 号"),
+    (
+        "SO20261201003",
+        "2468",
+        "delivered",
+        35900,
+        "京东物流",
+        "JD9876543210",
+        "广州市天河区****道 6 号",
+    ),
+)
+
+_SEED_SQL = """
+INSERT INTO mock_order (
+    order_no, phone_hash, status, amount_cents, address_masked, carrier, tracking_no
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7)
+ON CONFLICT (order_no) DO UPDATE
+   SET phone_hash     = EXCLUDED.phone_hash,
+       status         = EXCLUDED.status,
+       amount_cents   = EXCLUDED.amount_cents,
+       address_masked = EXCLUDED.address_masked,
+       carrier        = EXCLUDED.carrier,
+       tracking_no    = EXCLUDED.tracking_no,
+       updated_at     = now()
+"""
+
+
+@pytest.fixture
+async def seeded_orders(pool: asyncpg.Pool) -> None:
+    """让依赖演示订单的用例自给自足，不要求有人先跑 scripts/seed_orders.py。
+
+    幂等：按 order_no upsert，且 hash 用当前 settings 的 secret 重算，
+    所以即使外部种子脚本用了别的 secret，跑到这里也会被纠正（TEST-011）。
+    """
+    settings = get_settings()
+    for no, tail, status, cents, carrier, tracking, address in _SEED_ORDERS:
+        await pool.execute(
+            _SEED_SQL,
+            no,
+            phone_hash(no, tail, secret=settings.verify_hmac_secret),
+            status,
+            cents,
+            address,
+            carrier,
+            tracking,
+        )
 
 
 class FakeRuntime:
