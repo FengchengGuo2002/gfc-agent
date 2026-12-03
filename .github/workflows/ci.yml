@@ -41,7 +41,7 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     env:
-      GFC_ENV: ci
+      GFC_ENV: test
       GFC_REQUIRE_DB: "1"
       GFC_DATABASE_URL: postgresql+asyncpg://gfc:gfc@127.0.0.1:55432/gfc
       GFC_DATABASE_URL_PSYCOPG: postgresql://gfc:gfc@127.0.0.1:55432/gfc
@@ -78,7 +78,7 @@ jobs:
           --health-timeout 5s
           --health-retries 20
     env:
-      GFC_ENV: ci
+      GFC_ENV: test
       GFC_DATABASE_URL: postgresql+asyncpg://gfc:gfc@127.0.0.1:55432/gfc
       GFC_DATABASE_URL_PSYCOPG: postgresql://gfc:gfc@127.0.0.1:55432/gfc
       GFC_RAG_ENABLED: "true"
