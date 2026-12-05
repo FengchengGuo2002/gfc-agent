@@ -1,4 +1,7 @@
-"""知识检索：查 pgvector，把命中块编号成 k1..kN。"""
+"""知识检索：查 pgvector，把命中块编号成 k1..kN。
+
+和工具调用一样，检索不应该成为图上的必经之路，应该由路由决定走不走这条边。
+"""
 
 from __future__ import annotations
 

@@ -61,6 +61,11 @@ async def get(db: Db, session_id: UUID) -> SessionRow | None:
 async def alloc_seq(db: Db, session_id: UUID) -> int | None:
     """原子分配会话内消息序号。
 
+    UPDATE自动加行级排他锁,
+    id=session_id且会话没有关闭候分配一个seq号,
+    seq+1,
+    更新时间戳.
+
     单条 UPDATE 完成「读-加-写」，并发同会话不会拿到重复 seq。
     返回 None 表示会话不存在或已关闭，由上层区分对应错误码。
     """
