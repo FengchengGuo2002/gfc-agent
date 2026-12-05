@@ -98,6 +98,7 @@ deploy/           Dockerfile / compose / nginx（已交付，本机未构建验�
 | 文件 | 内容 |
 |---|---|
 | [CHANGELOG.md](CHANGELOG.md) | 版本变更记录（当前 v0.1.0） |
+| [docs/项目设计.md](docs/项目设计.md) | 完整设计文档：决策、架构、七节点、契约、DDL、验收 |
 | [docs/Agent_README.md](docs/Agent_README.md) | 详细技术说明、时序图、不妥协规则 |
 | [docs/开发日志.md](docs/开发日志.md) | P0–P8 每阶段完成项、决策、踩坑 |
 | [docs/缺陷台账.md](docs/bug.md) | 所有环境/代码/测试/流程缺陷与根因 |

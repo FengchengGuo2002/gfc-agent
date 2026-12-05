@@ -1,7 +1,7 @@
 [project]
 name = "gfc-agent"
 version = "0.1.0"
-description = "Add your description here"
+description = "智能客服 Agent：FastAPI + LangGraph + pgvector，含知识库引用、订单核验与转人工工单"
 readme = "README.md"
 authors = [
     { name = "FengchengGuo2002", email = "g303697@163.com" }
@@ -46,7 +46,7 @@ dev = [
 ]
 
 [[tool.uv.index]]
-url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+url = "https://pypi.org/simple"
 default = true
 
 [tool.ruff]
